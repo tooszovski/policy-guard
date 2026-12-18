@@ -49,6 +49,7 @@ class ClaudeGuardedTest(unittest.TestCase):
         }
         env["TZ"] = "UTC"
         env["GUARDED_HEADLESS_CLAUDE_BIN"] = STUB
+        env["GUARDED_HEADLESS_BREAKER_FILE"] = os.path.join(self.tmp, "no-such-breaker.json")
         env.update(env_extra)
         return subprocess.run(
             [WRAPPER] + list(args), env=env, capture_output=True, text=True, timeout=10

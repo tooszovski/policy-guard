@@ -5,6 +5,7 @@ A plugin for Claude Code that reminds you of the Anthropic policies when you aut
 - **Skill `automation-policy-check`**: risk markers, a flag format, a stop rule for high risk, links to the official pages.
 - **Bash hook**: asks for confirmation before commands with explicit high-risk markers (a subscription OAuth token on the command line, reading a stored login, a direct API call with a Bearer token, account rotation in a loop, changes to the Claude Code binary). Local, no network.
 - **`guarded-headless` wrapper**: does not start a headless run in quiet hours or above a 5-hour usage threshold.
+- **Circuit breaker**: a `StopFailure` hook writes a local marker after a usage limit or an account hold, and `guarded-headless` refuses to start while the marker is active (exit code 77).
 
 ```text
 /plugin marketplace add tooszovski/policy-guard
@@ -73,11 +74,24 @@ guarded-headless -p "Собери сводку по README.md" --allowedTools Re
 | `GUARDED_HEADLESS_USAGE_MAX_PERCENT` | `90` | Порог доли 5-часового лимита, в процентах |
 | `GUARDED_HEADLESS_USAGE_STRICT` | не задана | `1`: не запускать, если файл задан, но данных в нём нет |
 
-Коды выхода: `75` тихие часы, `76` порог расхода, `64` ошибка настройки. В остальных случаях возвращается код самого `claude`.
+Коды выхода: `75` тихие часы, `76` порог расхода, `77` выключатель, `64` ошибка настройки. В остальных случаях возвращается код самого `claude`.
 
 Снимок расхода пишет ваш собственный status line. Пример: `plugins/policy-guard/examples/statusline-usage-snapshot.sh` (нужен `jq`). Данные о лимите есть только у подписок и обновляются, пока открыта интерактивная сессия. Обёртка сама в сеть не ходит и учётные данные не читает.
 
 Обёртка только снижает нагрузку. Она не делает запрещённое использование разрешённым. Лимиты подписок рассчитаны на обычное индивидуальное использование. Для продуктов, общих сервисов и постоянной фоновой автоматизации нужен API-ключ из Claude Console.
+
+## Выключатель (circuit breaker)
+
+Хук `StopFailure` пишет локальный файл-маркер, когда сессия закончилась ошибкой `rate_limit`, `account_on_hold`, `authentication_failed` или `oauth_org_not_allowed`. Другие значения `error` маркер не создают. Пока маркер активен, `guarded-headless` не запускает `claude` и выходит с кодом `77`.
+
+- `rate_limit`: маркер активен `GUARDED_HEADLESS_BACKOFF_MIN` минут (по умолчанию 60), потом запуск снова разрешён.
+- `account_on_hold`, `authentication_failed`, `oauth_org_not_allowed`: маркер активен, пока человек не удалит файл. Обёртка печатает путь и команду удаления.
+- Повреждённый файл маркера тоже даёт `77`: его нужно удалить вручную.
+- Файл: `${XDG_STATE_HOME:-$HOME/.local/state}/guarded-headless/breaker.json`, путь меняется через `GUARDED_HEADLESS_BREAKER_FILE`. Внутри только категория ошибки и время. Текста сессии, промптов, токенов и данных аккаунта там нет.
+- Как снять маркер: `rm -- <путь из сообщения>`.
+- Хук не блокирует и не ломает сессию: при любой ошибке он молча завершается с кодом 0. Сети нет. Автоматического перезапуска по времени сброса и смены аккаунта нет.
+
+Ограничение: выключатель не доказывает, что риск блокировки стал ниже. Он только не даёт скрипту сразу запускать следующий headless-прогон после такой ошибки.
 
 ## Первоисточники
 

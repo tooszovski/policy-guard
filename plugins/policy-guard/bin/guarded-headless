@@ -3,6 +3,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import sys
 import time
@@ -10,6 +11,7 @@ import time
 EXIT_CONFIG = 64
 EXIT_QUIET = 75
 EXIT_USAGE = 76
+EXIT_BREAKER = 77
 EXIT_NOT_FOUND = 127
 
 HELP = """guarded-headless: a guarded start of the claude CLI for headless runs.
@@ -21,8 +23,12 @@ Usage:
 All arguments go to claude without change. --guard-help is used by the
 wrapper only when it is the first argument.
 
-The wrapper does not start claude in quiet hours, or when the 5-hour usage
-share of a local snapshot file is at or above a threshold. It does not wait,
+The wrapper does not start claude in quiet hours, when the 5-hour usage
+share of a local snapshot file is at or above a threshold, or when a breaker
+marker is active. The StopFailure hook of the plugin writes the marker after
+rate_limit, account_on_hold, authentication_failed or oauth_org_not_allowed.
+A rate_limit marker is active for a back-off time. The other markers are
+active until a person removes the marker file. It does not wait,
 does not try again and does not switch accounts. A refusal is final.
 
 The wrapper decreases unattended load.
@@ -44,15 +50,23 @@ Environment variables:
                                     minutes.
   GUARDED_HEADLESS_USAGE_STRICT       not set by default. 1: refuse when the
                                     usage file is set but has no usable data.
+  GUARDED_HEADLESS_BREAKER_FILE       default
+                                    ${XDG_STATE_HOME:-$HOME/.local/state}/guarded-headless/breaker.json.
+                                    Path of the breaker marker file.
+  GUARDED_HEADLESS_BACKOFF_MIN        default 60. Minutes that a rate_limit
+                                    marker stays active (0 or more).
   GUARDED_HEADLESS_CLAUDE_BIN         default claude. The CLI to start. It must
                                     be the unmodified official CLI.
   GUARDED_HEADLESS_TEST_NOW           not set by default. Unix seconds to use as
                                     now. For tests only.
 
 Exit codes of the wrapper: 64 configuration error, 75 quiet hours,
-76 usage, 127 CLI not found. Otherwise the exit code is the one of claude.
+76 usage, 77 breaker marker active, 127 CLI not found. Otherwise the exit code is the one of claude.
 All wrapper messages go to stderr.
 """
+
+BREAKER_TIMED = "rate_limit"
+BREAKER_MANUAL = ("account_on_hold", "authentication_failed", "oauth_org_not_allowed")
 
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
@@ -102,6 +116,11 @@ def parse_number(name, text, low, high):
     return value
 
 
+def default_breaker_file(env):
+    state = env.get("XDG_STATE_HOME", "") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(state, "guarded-headless", "breaker.json")
+
+
 def read_config(env):
     config = {}
     config["window"] = parse_window(env.get("GUARDED_HEADLESS_QUIET_HOURS", "01:00-07:00"))
@@ -117,6 +136,10 @@ def read_config(env):
     if strict not in ("", "0", "1"):
         raise ConfigError("GUARDED_HEADLESS_USAGE_STRICT must be 1, 0 or not set")
     config["strict"] = strict == "1"
+    config["backoff_min"] = parse_number(
+        "GUARDED_HEADLESS_BACKOFF_MIN", env.get("GUARDED_HEADLESS_BACKOFF_MIN", "60"), 0, None
+    )
+    config["breaker_file"] = env.get("GUARDED_HEADLESS_BREAKER_FILE", "") or default_breaker_file(env)
     config["claude_bin"] = env.get("GUARDED_HEADLESS_CLAUDE_BIN", "") or "claude"
     test_now = env.get("GUARDED_HEADLESS_TEST_NOW", "")
     if test_now:
@@ -192,6 +215,51 @@ def check_usage(config):
     return None
 
 
+def read_marker(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return "none", None
+    except (OSError, ValueError):
+        return "broken", None
+    if not isinstance(data, dict):
+        return "broken", None
+    category = data.get("category")
+    when = data.get("time")
+    if category != BREAKER_TIMED and category not in BREAKER_MANUAL:
+        return "broken", None
+    if not is_number(when):
+        return "broken", None
+    return "ok", (category, when)
+
+
+def check_breaker(config):
+    path = config["breaker_file"]
+    state, marker = read_marker(path)
+    if state == "none":
+        return None
+    remove = "rm -- " + shlex.quote(path)
+    if state == "broken":
+        say("not started: the breaker marker file %s is not valid. To clear it, run: %s" % (path, remove))
+        return EXIT_BREAKER
+    category, when = marker
+    if category == BREAKER_TIMED:
+        until = when + config["backoff_min"] * 60
+        if config["now"] >= until:
+            return None
+        say(
+            "not started: usage limit (rate_limit) at %s local time; back-off until %s. "
+            "Marker: %s. To clear it earlier, run: %s" % (hhmm(when), hhmm(until), path, remove)
+        )
+        return EXIT_BREAKER
+    say(
+        "not started: the last run ended with %s at %s local time. A person must check the account. "
+        "Marker: %s. To clear it, run: %s" % (category, hhmm(when), path, remove)
+    )
+    return EXIT_BREAKER
+
+
 def main(argv):
     if len(argv) > 1 and argv[1] == "--guard-help":
         sys.stdout.write(HELP)
@@ -201,6 +269,9 @@ def main(argv):
     except ConfigError as error:
         say("configuration error: %s" % error)
         return EXIT_CONFIG
+    code = check_breaker(config)
+    if code is not None:
+        return code
     window = config["window"]
     if window is not None:
         local = time.localtime(config["now"])
