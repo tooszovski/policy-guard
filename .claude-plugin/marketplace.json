@@ -1,0 +1,15 @@
+{
+  "name": "policy-guard-tools",
+  "description": "Reminders that help to keep Claude automation inside the Anthropic policies. Not an official Anthropic product.",
+  "owner": {
+    "name": "tooszovski",
+    "url": "https://github.com/tooszovski"
+  },
+  "plugins": [
+    {
+      "name": "policy-guard",
+      "source": "./plugins/policy-guard",
+      "description": "Policy check skill, a Bash hook that asks before high-risk commands, and a guarded wrapper for headless runs."
+    }
+  ]
+}

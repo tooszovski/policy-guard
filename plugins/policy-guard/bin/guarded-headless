@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+import json
+import math
+import os
+import re
+import shutil
+import sys
+import time
+
+EXIT_CONFIG = 64
+EXIT_QUIET = 75
+EXIT_USAGE = 76
+EXIT_NOT_FOUND = 127
+
+HELP = """guarded-headless: a guarded start of the claude CLI for headless runs.
+
+Usage:
+  guarded-headless [arguments for claude ...]
+  guarded-headless --guard-help
+
+All arguments go to claude without change. --guard-help is used by the
+wrapper only when it is the first argument.
+
+The wrapper does not start claude in quiet hours, or when the 5-hour usage
+share of a local snapshot file is at or above a threshold. It does not wait,
+does not try again and does not switch accounts. A refusal is final.
+
+The wrapper decreases unattended load.
+It is not a method to make a prohibited use look permitted.
+It does not read or change logins and keys, and it has no network access.
+
+Environment variables:
+  GUARDED_HEADLESS_QUIET_HOURS        default 01:00-07:00. Local time window
+                                    HH:MM-HH:MM, start inclusive, end
+                                    exclusive, can cross midnight. off
+                                    disables the check.
+  GUARDED_HEADLESS_USAGE_FILE         not set by default. Path of the usage
+                                    snapshot that your own status line writes.
+                                    Not set: no usage source.
+  GUARDED_HEADLESS_USAGE_MAX_PERCENT  default 90. Refuse when the 5-hour share
+                                    is at or above this number (0 to 100).
+  GUARDED_HEADLESS_USAGE_MAX_AGE_MIN  default 30. Print a note when the
+                                    snapshot is older than this number of
+                                    minutes.
+  GUARDED_HEADLESS_USAGE_STRICT       not set by default. 1: refuse when the
+                                    usage file is set but has no usable data.
+  GUARDED_HEADLESS_CLAUDE_BIN         default claude. The CLI to start. It must
+                                    be the unmodified official CLI.
+  GUARDED_HEADLESS_TEST_NOW           not set by default. Unix seconds to use as
+                                    now. For tests only.
+
+Exit codes of the wrapper: 64 configuration error, 75 quiet hours,
+76 usage, 127 CLI not found. Otherwise the exit code is the one of claude.
+All wrapper messages go to stderr.
+"""
+
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+class ConfigError(Exception):
+    pass
+
+
+def say(message):
+    sys.stderr.write("guarded-headless: " + message + "\n")
+    sys.stderr.flush()
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def parse_minutes(text):
+    match = TIME_RE.match(text)
+    if not match:
+        raise ConfigError("GUARDED_HEADLESS_QUIET_HOURS must be HH:MM-HH:MM or off")
+    return int(match.group(1)) * 60 + int(match.group(2))
+
+
+def parse_window(text):
+    if text.strip().lower() == "off":
+        return None
+    parts = text.strip().split("-")
+    if len(parts) != 2:
+        raise ConfigError("GUARDED_HEADLESS_QUIET_HOURS must be HH:MM-HH:MM or off")
+    start = parse_minutes(parts[0])
+    end = parse_minutes(parts[1])
+    if start == end:
+        raise ConfigError("GUARDED_HEADLESS_QUIET_HOURS has the same start and end")
+    return text.strip(), start, end
+
+
+def parse_number(name, text, low, high):
+    try:
+        value = float(text)
+    except ValueError:
+        raise ConfigError("%s must be a number" % name)
+    if not math.isfinite(value) or value < low or (high is not None and value > high):
+        if high is None:
+            raise ConfigError("%s must be %g or more" % (name, low))
+        raise ConfigError("%s must be from %g to %g" % (name, low, high))
+    return value
+
+
+def read_config(env):
+    config = {}
+    config["window"] = parse_window(env.get("GUARDED_HEADLESS_QUIET_HOURS", "01:00-07:00"))
+    usage_file = env.get("GUARDED_HEADLESS_USAGE_FILE", "")
+    config["usage_file"] = usage_file or None
+    config["max_percent"] = parse_number(
+        "GUARDED_HEADLESS_USAGE_MAX_PERCENT", env.get("GUARDED_HEADLESS_USAGE_MAX_PERCENT", "90"), 0, 100
+    )
+    config["max_age_min"] = parse_number(
+        "GUARDED_HEADLESS_USAGE_MAX_AGE_MIN", env.get("GUARDED_HEADLESS_USAGE_MAX_AGE_MIN", "30"), 0, None
+    )
+    strict = env.get("GUARDED_HEADLESS_USAGE_STRICT", "")
+    if strict not in ("", "0", "1"):
+        raise ConfigError("GUARDED_HEADLESS_USAGE_STRICT must be 1, 0 or not set")
+    config["strict"] = strict == "1"
+    config["claude_bin"] = env.get("GUARDED_HEADLESS_CLAUDE_BIN", "") or "claude"
+    test_now = env.get("GUARDED_HEADLESS_TEST_NOW", "")
+    if test_now:
+        if not re.match(r"^\d+$", test_now):
+            raise ConfigError("GUARDED_HEADLESS_TEST_NOW must be Unix seconds")
+        config["now"] = int(test_now)
+    else:
+        config["now"] = time.time()
+    return config
+
+
+def in_window(minute, start, end):
+    if start < end:
+        return start <= minute < end
+    return minute >= start or minute < end
+
+
+def hhmm(seconds):
+    return time.strftime("%H:%M", time.localtime(seconds))
+
+
+def read_snapshot(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        mtime = os.stat(path).st_mtime
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    rate_limits = data.get("rate_limits")
+    if not isinstance(rate_limits, dict):
+        return None
+    five_hour = rate_limits.get("five_hour")
+    if not isinstance(five_hour, dict):
+        return None
+    used = five_hour.get("used_percentage")
+    if not is_number(used):
+        return None
+    resets_at = five_hour.get("resets_at")
+    captured_at = data.get("captured_at")
+    return {
+        "used": float(used),
+        "resets_at": resets_at if is_number(resets_at) else None,
+        "captured_at": captured_at if is_number(captured_at) else mtime,
+    }
+
+
+def check_usage(config):
+    if config["usage_file"] is None:
+        say("note: no usage source is configured; the usage check is skipped.")
+        return None
+    snap = read_snapshot(config["usage_file"])
+    if snap is None:
+        if config["strict"]:
+            say("not started: the usage file has no usable data (strict mode).")
+            return EXIT_USAGE
+        say("note: the usage file has no usable data; the usage check is skipped.")
+        return None
+    now = config["now"]
+    if snap["resets_at"] is not None and snap["resets_at"] <= now:
+        say("note: the 5-hour window of the snapshot has reset; the usage check passes.")
+        return None
+    if snap["used"] >= config["max_percent"]:
+        message = "not started: 5-hour usage is %.1f %%, limit is %g %%." % (snap["used"], config["max_percent"])
+        if snap["resets_at"] is not None:
+            message += " The window resets at %s local time." % hhmm(snap["resets_at"])
+        say(message)
+        return EXIT_USAGE
+    age_min = (now - snap["captured_at"]) / 60.0
+    if age_min > config["max_age_min"]:
+        say("note: the usage snapshot is %d minutes old; the real usage can be higher." % int(age_min))
+    return None
+
+
+def main(argv):
+    if len(argv) > 1 and argv[1] == "--guard-help":
+        sys.stdout.write(HELP)
+        return 0
+    try:
+        config = read_config(os.environ)
+    except ConfigError as error:
+        say("configuration error: %s" % error)
+        return EXIT_CONFIG
+    window = config["window"]
+    if window is not None:
+        local = time.localtime(config["now"])
+        if in_window(local.tm_hour * 60 + local.tm_min, window[1], window[2]):
+            say("not started: quiet hours %s (local time %s)." % (window[0], hhmm(config["now"])))
+            return EXIT_QUIET
+    code = check_usage(config)
+    if code is not None:
+        return code
+    path = shutil.which(config["claude_bin"])
+    if path is None:
+        say("the claude CLI was not found.")
+        return EXIT_NOT_FOUND
+    try:
+        os.execvp(path, [config["claude_bin"]] + argv[1:])
+    except OSError:
+        say("the claude CLI was not found.")
+        return EXIT_NOT_FOUND
+    return EXIT_NOT_FOUND
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

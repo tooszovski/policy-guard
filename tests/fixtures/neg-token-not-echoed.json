@@ -1,0 +1,1 @@
+{"session_id":"test","transcript_path":"/tmp/transcript.jsonl","cwd":"/tmp","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"curl -s https://gateway.example.com/v1/messages -H \"Authorization: Bearer sk-ant-oat01-XXXXXXXXXXXXXXXXXXXXXXXX\"","description":"test"},"tool_use_id":"toolu_test"}

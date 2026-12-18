@@ -1,0 +1,19 @@
+{
+  "name": "policy-guard",
+  "displayName": "Policy Guard",
+  "version": "0.1.0",
+  "description": "Policy check skill, a Bash hook that asks before high-risk commands, and a guarded wrapper for headless runs. Not an official Anthropic product.",
+  "author": {
+    "name": "tooszovski",
+    "url": "https://github.com/tooszovski"
+  },
+  "keywords": [
+    "policy",
+    "compliance",
+    "hooks",
+    "automation"
+  ],
+  "homepage": "https://github.com/tooszovski/policy-guard",
+  "repository": "https://github.com/tooszovski/policy-guard",
+  "license": "MIT"
+}

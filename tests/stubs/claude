@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "STUB claude $*"
+exit "${STUB_EXIT:-0}"

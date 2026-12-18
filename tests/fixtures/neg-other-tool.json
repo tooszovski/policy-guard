@@ -1,0 +1,1 @@
+{"session_id":"test","transcript_path":"/tmp/transcript.jsonl","cwd":"/tmp","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"/tmp/a.txt","content":"claude setup-token"},"tool_use_id":"toolu_test"}

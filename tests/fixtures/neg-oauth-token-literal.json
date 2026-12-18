@@ -1,0 +1,1 @@
+{"session_id":"test","transcript_path":"/tmp/transcript.jsonl","cwd":"/tmp","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"grep -rn \"sk-ant-oat\" docs/","description":"test"},"tool_use_id":"toolu_test"}

@@ -1,0 +1,1 @@
+{"session_id":"test","transcript_path":"/tmp/transcript.jsonl","cwd":"/tmp","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"for d in \"$HOME/.claude-a\" \"$HOME/.claude-b\"; do CLAUDE_CONFIG_DIR=\"$d\" claude -p \"Run the task\" && break; done","description":"test"},"tool_use_id":"toolu_test"}
